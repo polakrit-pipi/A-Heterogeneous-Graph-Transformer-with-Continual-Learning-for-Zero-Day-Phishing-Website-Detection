@@ -1,0 +1,229 @@
+# =========================================================
+# Continual Heterogeneous Graph Foundation Model
+# Central Configuration — IEEE TDSC
+# =========================================================
+
+project:
+  name: "ContinualHeteroGraphPhishing"
+  version: "1.0.0"
+  seed: 42
+  device: "cuda"           # cuda | cpu | mps
+  experiment_name: "baseline"
+
+# ---------------------------------------------------------
+# Data
+# ---------------------------------------------------------
+data:
+  raw_dir: "data/raw"
+  processed_dir: "data/processed"
+  cache_dir: "data/cache"
+
+  # Phishing sources
+  phishing:
+    phishtank_url: "http://data.phishtank.com/data/online-valid.json"
+    openphish_url: "https://openphish.com/feed.txt"
+
+  # Benign sources
+  benign:
+    tranco_url: "https://tranco-list.eu/download/top-1m.csv.zip"
+    tranco_top_n: 100000
+
+  # Network capture (PCAP paths)
+  network:
+    cicids_path: "data/raw/CICIDS2018"
+    local_capture: false
+    interface: "en0"
+    capture_duration: 60   # seconds
+
+  # API Keys (override via .env)
+  apis:
+    virustotal: "${VT_API_KEY}"
+    abuseipdb: "${ABUSE_API_KEY}"
+
+  # Dataset split
+  split:
+    train: 0.70
+    val:   0.15
+    test:  0.15
+
+  # Temporal split (for zero-day eval)
+  temporal_split:
+    enabled: true
+    window_days: 30          # sliding window
+
+# ---------------------------------------------------------
+# Feature Encoders
+# ---------------------------------------------------------
+encoders:
+  url:
+    max_length: 200
+    char_embed_dim: 64
+    hidden_dim: 128
+    output_dim: 128
+
+  dns:
+    output_dim: 64
+
+  tls:
+    output_dim: 64
+
+  whois:
+    output_dim: 64
+
+  html:
+    model_name: "microsoft/deberta-v3-small"
+    max_length: 512
+    output_dim: 256
+    use_dom_features: true
+
+  network:
+    num_features: 22         # flow statistics
+    output_dim: 64
+
+  threat:
+    output_dim: 64
+
+# ---------------------------------------------------------
+# Graph Construction
+# ---------------------------------------------------------
+graph:
+  node_types:
+    - url
+    - domain
+    - ip
+    - certificate
+    - html_doc
+    - js_script
+    - dns_record
+    - network_flow
+    - organization
+
+  edge_types:
+    - [url, resolve_to, domain]
+    - [domain, hosted_on, ip]
+    - [url, redirect_to, url]
+    - [domain, share_certificate, certificate]
+    - [ip, communicate_with, network_flow]
+    - [domain, belong_to, organization]
+    - [domain, lookup_by, dns_record]
+    - [url, contains, html_doc]
+    - [html_doc, executes, js_script]
+
+  # Temporal graph settings
+  temporal:
+    max_time_steps: 10
+    edge_lifetime_hours: 72   # edges expire after 72h
+    snapshot_interval: 3600   # 1 hour snapshot
+
+# ---------------------------------------------------------
+# Graph Foundation Model (HGT)
+# ---------------------------------------------------------
+model:
+  # Heterogeneous Graph Transformer
+  hgt:
+    hidden_dim: 256
+    num_heads: 8
+    num_layers: 3
+    dropout: 0.1
+    use_RTE: true             # Relative Temporal Encoding
+
+  # Classification head
+  classifier:
+    hidden_dim: 256
+    num_classes: 3            # 0=Benign, 1=Suspicious, 2=Phishing
+    dropout: 0.2
+
+  # Output embedding dim (per node)
+  output_dim: 256
+
+# ---------------------------------------------------------
+# Continual Learning
+# ---------------------------------------------------------
+continual:
+  strategy: "DER++"           # DER++ | A-GEM | EWC | GDumb
+  memory_size: 2000           # Total samples in replay buffer
+  alpha: 0.5                  # DER++ distillation weight
+  beta: 0.5                   # DER++ replay weight
+
+  # Elastic Weight Consolidation
+  ewc:
+    enabled: false
+    lambda: 5000
+
+  # A-GEM
+  agem:
+    memory_strength: 0.5
+
+  # Task incremental settings
+  tasks_per_day: 1
+  forgetting_threshold: 0.05  # alert if forgetting > 5%
+
+# ---------------------------------------------------------
+# Training
+# ---------------------------------------------------------
+training:
+  epochs: 100
+  batch_size: 32
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  scheduler: "cosine"         # cosine | step | plateau
+  warmup_steps: 500
+
+  # Imbalanced dataset
+  use_class_weights: true
+  oversampling: true
+
+  # Early stopping
+  patience: 20
+  min_delta: 0.001
+
+  # Gradient clipping
+  grad_clip: 1.0
+
+  # Logging
+  log_every: 10
+  eval_every: 1
+  save_every: 10
+  checkpoint_dir: "checkpoints"
+
+# ---------------------------------------------------------
+# Evaluation (Zero-Day)
+# ---------------------------------------------------------
+evaluation:
+  metrics:
+    - accuracy
+    - precision
+    - recall
+    - f1_macro
+    - f1_weighted
+    - roc_auc
+    - mcc
+    - inference_time
+    - memory_mb
+    - forgetting_rate
+    - zero_day_f1
+
+  # Concept drift detection
+  drift:
+    method: "ADWIN"           # ADWIN | DDM | Page-Hinkley
+    warning_level: 0.05
+    drift_level: 0.01
+
+  # Baselines to compare
+  baselines:
+    - URLNet
+    - DPhishNet
+    - TransformerDetector
+    - GNNPhish
+    - SelfSupervisedPhish
+
+# ---------------------------------------------------------
+# Threat Reasoning
+# ---------------------------------------------------------
+reasoning:
+  explainer: "attention"      # attention | gnn_explainer | grad_cam
+  top_k_features: 7           # Top-k reasons to show
+  risk_thresholds:
+    benign:     0.30
+    suspicious: 0.65
+    phishing:   0.85
